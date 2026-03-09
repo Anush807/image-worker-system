@@ -1,0 +1,48 @@
+version: "3.9"
+services:
+  redis:
+    image: redis:7
+    restart: always
+    ports:
+      - "6379:6379"
+
+  api:
+    build: .
+    container_name: image-api
+    ports:
+      - "3000:3000"
+    depends_on:
+      - redis
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - PORT=3000
+    command: node api/server.js
+    volumes:
+      - .:/app
+      - /app/node_modules
+      
+    networks:
+      - app-network
+    restart: on-failure
+
+  worker:
+    build: .
+    container_name: image-worker 
+    depends_on:
+      - redis
+    environment:
+      - REDIS_HOST=redis            # ← was missing, worker needs this too
+      - REDIS_PORT=6379
+    command: node worker/imageWorker.js
+
+    volumes:
+      - .:/app
+      - /app/node_modules
+
+    networks:
+      - app-network
+    restart: on-failure
+
+networks:
+  - app-network
