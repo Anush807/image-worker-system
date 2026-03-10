@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: image-api
+    runtime: docker
+    dockerCommand: node api/server.js
+    envVars:
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PORT
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: PORT
+        value: 3000
+
+  - type: worker
+    name: image-worker
+    runtime: docker
+    dockerCommand: node worker/imageWorker.js
+    envVars:
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PORT
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
