@@ -1,5 +1,7 @@
 import { useState, useRef, useCallback } from "react";
 
+const API = "http://localhost:3000";
+
 // ── Shadcn-style design tokens ──────────────────────────────────────────────
 const theme = {
   bg: "#09090b",
@@ -81,24 +83,24 @@ function UploadZone({ onAdd }) {
   const inputRef = useRef();
 
   const handle = (files) => {
-  [...files].forEach((file) => {
-    if (!file.type.startsWith("image/")) return;
-    const jobMeta = {
-      id: uid(),
-      name: file.name,
-      size: file.size,
-      type: file.type,
-      state: "waiting",
-      progress: 0,
-      addedAt: Date.now(),
-      jobId: null,
-      result: null,
-      error: null,
-      attempts: 0,
-    };
-    onAdd(jobMeta, file); // ← pass file as second arg
-  });
-};
+    [...files].forEach((file) => {
+      if (!file.type.startsWith("image/")) return;
+      const jobMeta = {
+        id: uid(),
+        name: file.name,
+        size: file.size,
+        type: file.type,
+        state: "waiting",
+        progress: 0,
+        addedAt: Date.now(),
+        jobId: null,
+        result: null,
+        error: null,
+        attempts: 0,
+      };
+      onAdd(jobMeta, file);
+    });
+  };
 
   return (
     <div
@@ -204,14 +206,39 @@ function JobRow({ job, onRetry, onRemove }) {
         </div>
       )}
 
-      {/* Result path */}
-      {job.result && (
+      {/* Result + Download button */}
+      {job.state === "completed" && job.result?.url && (
         <div style={{
-          fontSize: 11, color: theme.green, background: theme.greenMuted,
-          borderRadius: 6, padding: "6px 10px", display: "flex", alignItems: "center", gap: 6
+          display: "flex", alignItems: "center", justifyContent: "space-between",
+          background: theme.greenMuted, borderRadius: 6, padding: "8px 10px", gap: 8,
         }}>
-          <CheckIcon size={12} />
-          Saved to: <code style={{ color: theme.green, marginLeft: 4 }}>{job.result}</code>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <CheckIcon size={12} />
+            <code style={{
+              fontSize: 11, color: theme.green,
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+            }}>
+              {job.result.url}
+            </code>
+          </div>
+          <a
+            href={`${API}${job.result.url}`}
+            download={`processed-${job.name}`}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 5,
+              padding: "5px 12px", borderRadius: 6, flexShrink: 0,
+              background: theme.green, color: "#000",
+              fontSize: 11, fontWeight: 700, textDecoration: "none",
+              letterSpacing: "0.02em",
+              transition: "opacity 0.15s",
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.opacity = "0.85"}
+            onMouseLeave={(e) => e.currentTarget.style.opacity = "1"}
+          >
+            <DownloadIcon size={11} />
+            Download
+          </a>
         </div>
       )}
     </div>
@@ -231,12 +258,11 @@ function StatsBar({ jobs }) {
   return (
     <div style={{
       display: "grid", gridTemplateColumns: "repeat(5, 1fr)",
-      gap: 1, background: theme.border, borderRadius: 10, overflow: "hidden", border: `1px solid ${theme.border}`
+      gap: 1, background: theme.border, borderRadius: 10, overflow: "hidden",
+      border: `1px solid ${theme.border}`
     }}>
       {stats.map((s) => (
-        <div key={s.label} style={{
-          background: theme.surface, padding: "12px 16px", textAlign: "center"
-        }}>
+        <div key={s.label} style={{ background: theme.surface, padding: "12px 16px", textAlign: "center" }}>
           <div style={{ fontSize: 22, fontWeight: 700, color: s.color, letterSpacing: "-0.02em" }}>
             {s.value}
           </div>
@@ -254,72 +280,97 @@ export default function App() {
   const [jobs, setJobs] = useState([]);
   const [filter, setFilter] = useState("all");
   const [concurrency] = useState(5);
-  const processingRef = useRef(0);
+  const pollersRef = useRef({});
+  const fileMapRef = useRef({});
 
-  const simulate = useCallback((id) => {
-    const steps = [10, 30, 50, 80, 100];
-    let i = 0;
-    const tick = () => {
-      if (i >= steps.length) return;
-      const p = steps[i++];
-      setJobs((prev) =>
-        prev.map((j) =>
-          j.id === id
-            ? {
-                ...j,
-                state: p === 100 ? "completed" : "active",
-                progress: p,
-                jobId: j.jobId || uid(),
-                ...(p === 100
-                  ? { result: `/processed/processed-${Date.now()}-${j.name}` }
-                  : {}),
-              }
-            : j
-        )
-      );
-      if (p < 100) setTimeout(tick, 400 + Math.random() * 400);
-      else processingRef.current--;
-    };
-    setTimeout(tick, 300 + Math.random() * 300);
+  const updateJob = useCallback((id, patch) => {
+    setJobs((prev) => prev.map((j) => (j.id === id ? { ...j, ...patch } : j)));
   }, []);
 
-  const processNext = useCallback(
-    (updated) => {
-      const list = updated || jobs;
-      const waiting = list.filter((j) => j.state === "waiting");
-      const slots = concurrency - processingRef.current;
-      waiting.slice(0, slots).forEach((j) => {
-        processingRef.current++;
-        setJobs((prev) => prev.map((x) => (x.id === j.id ? { ...x, state: "active" } : x)));
-        simulate(j.id);
-      });
-    },
-    [jobs, concurrency, simulate]
-  );
+  // ── Poll GET /job/:jobId every second until terminal state ────────────────
+  const startPolling = useCallback((localId, jobId) => {
+    if (pollersRef.current[localId]) clearInterval(pollersRef.current[localId]);
 
-  const addJobs = useCallback(
-    (newJobs) => {
-      setJobs((prev) => {
-        const next = [...prev, ...newJobs];
-        setTimeout(() => processNext(next), 0);
-        return next;
-      });
-    },
-    [processNext]
-  );
+    pollersRef.current[localId] = setInterval(async () => {
+      try {
+        const res = await fetch(`${API}/job/${jobId}`);
+        if (!res.ok) throw new Error("Job not found");
+        const data = await res.json();
 
-  const retryJob = (id) => {
-    setJobs((prev) =>
-      prev.map((j) =>
-        j.id === id ? { ...j, state: "waiting", progress: 0, error: null, attempts: 0, result: null } : j
-      )
-    );
-    processingRef.current++;
-    simulate(id);
+        updateJob(localId, {
+          state: data.state,
+          progress: data.progress ?? 0,
+          result: data.result ?? null,   // { output, url }
+        });
+
+        if (data.state === "completed" || data.state === "failed") {
+          clearInterval(pollersRef.current[localId]);
+          delete pollersRef.current[localId];
+
+          if (data.state === "failed") {
+            updateJob(localId, {
+              error: "Processing failed after 3 attempts",
+              attempts: 3,
+            });
+          }
+        }
+      } catch (err) {
+        clearInterval(pollersRef.current[localId]);
+        delete pollersRef.current[localId];
+        updateJob(localId, { state: "failed", error: err.message });
+      }
+    }, 1000);
+  }, [updateJob]);
+
+  // ── POST /upload with the real File object ────────────────────────────────
+  const uploadFile = useCallback(async (localId, file) => {
+    const formData = new FormData();
+    formData.append("image", file);
+
+    try {
+      updateJob(localId, { state: "active", progress: 0 });
+
+      const res = await fetch(`${API}/upload`, { method: "POST", body: formData });
+      if (!res.ok) throw new Error(`Upload failed: ${res.statusText}`);
+
+      const data = await res.json();
+      // data = { message, jobId, imagePath }
+
+      updateJob(localId, { jobId: data.jobId });
+      startPolling(localId, data.jobId);
+    } catch (err) {
+      updateJob(localId, { state: "failed", error: err.message, attempts: 1 });
+    }
+  }, [updateJob, startPolling]);
+
+  // ── Called by UploadZone ──────────────────────────────────────────────────
+  const addJobs = useCallback((jobMeta, file) => {
+    fileMapRef.current[jobMeta.id] = file;
+    setJobs((prev) => [...prev, jobMeta]);
+    uploadFile(jobMeta.id, file);
+  }, [uploadFile]);
+
+  // ── Retry: re-upload the original file ───────────────────────────────────
+  const retryJob = useCallback((id) => {
+    const file = fileMapRef.current[id];
+    if (!file) return;
+    updateJob(id, { state: "waiting", progress: 0, error: null, attempts: 0, result: null, jobId: null });
+    uploadFile(id, file);
+  }, [updateJob, uploadFile]);
+
+  // ── Remove job and stop its poller ────────────────────────────────────────
+  const removeJob = (id) => {
+    if (pollersRef.current[id]) { clearInterval(pollersRef.current[id]); delete pollersRef.current[id]; }
+    delete fileMapRef.current[id];
+    setJobs((prev) => prev.filter((j) => j.id !== id));
   };
 
-  const removeJob = (id) => setJobs((prev) => prev.filter((j) => j.id !== id));
-  const clearAll  = () => setJobs([]);
+  const clearAll = () => {
+    Object.values(pollersRef.current).forEach(clearInterval);
+    pollersRef.current = {};
+    fileMapRef.current = {};
+    setJobs([]);
+  };
 
   const filtered = filter === "all" ? jobs : jobs.filter((j) => j.state === filter);
   const filters  = ["all", "waiting", "active", "completed", "failed"];
@@ -361,7 +412,7 @@ export default function App() {
 
         {/* Upload */}
         <div style={{ marginBottom: 20 }}>
-          <UploadZone onAdd={(j) => addJobs([j])} />
+          <UploadZone onAdd={addJobs} />
         </div>
 
         {/* Stats */}
@@ -380,7 +431,8 @@ export default function App() {
                   key={f}
                   onClick={() => setFilter(f)}
                   style={{
-                    padding: "4px 12px", borderRadius: 6, border: `1px solid ${filter === f ? theme.accent : theme.border}`,
+                    padding: "4px 12px", borderRadius: 6,
+                    border: `1px solid ${filter === f ? theme.accent : theme.border}`,
                     background: filter === f ? theme.accentMuted : "transparent",
                     color: filter === f ? theme.accent : theme.muted,
                     fontSize: 12, fontWeight: 500, cursor: "pointer",
@@ -396,8 +448,7 @@ export default function App() {
               style={{
                 marginLeft: "auto", padding: "4px 12px", borderRadius: 6,
                 border: `1px solid ${theme.border}`, background: "transparent",
-                color: theme.muted, fontSize: 12, cursor: "pointer",
-                transition: "all 0.15s",
+                color: theme.muted, fontSize: 12, cursor: "pointer", transition: "all 0.15s",
               }}
               onMouseEnter={(e) => { e.currentTarget.style.color = theme.red; e.currentTarget.style.borderColor = theme.red; }}
               onMouseLeave={(e) => { e.currentTarget.style.color = theme.muted; e.currentTarget.style.borderColor = theme.border; }}
@@ -427,7 +478,8 @@ export default function App() {
           color: theme.muted, fontSize: 11,
         }}>
           <span>BullMQ · Sharp · Redis · Express</span>
-          <a href="/admin/queues" style={{ color: theme.accent, textDecoration: "none" }}>
+          <a href={`${API}/admin/queues`} target="_blank" rel="noreferrer"
+            style={{ color: theme.accent, textDecoration: "none" }}>
             Bull Board ↗
           </a>
         </div>
@@ -497,6 +549,7 @@ const UploadIcon = svg(<><polyline points="16 16 12 12 8 16"/><line x1="12" y1="
 const XIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
 const RetryIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.5"/></svg>;
 const CheckIcon = ({ size = 14 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>;
+const DownloadIcon = ({ size = 14 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>;
 const ImageIcon = ({ size = 16, color = "currentColor" }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
     <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>

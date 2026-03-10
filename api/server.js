@@ -7,6 +7,9 @@ const { createBullBoard } = require("@bull-board/api");
 const { BullMQAdapter } = require("@bull-board/api/bullMQAdapter");
 const { ExpressAdapter } = require("@bull-board/express");
 require("dotenv").config();
+const cors = require("cors")
+// Serve processed images as static files
+
 
 const app = express();
 const PORT = process.env.PORT;
@@ -37,7 +40,8 @@ createBullBoard({
   serverAdapter
 });
 
-const cors = require("cors");
+// Serve processed images as static files
+app.use("/processed", express.static(path.join(__dirname, "../processed")));
 app.use(cors({ origin: "http://localhost:5173" }))
 
 app.use("/admin/queues", serverAdapter.getRouter());
@@ -65,7 +69,7 @@ app.post("/upload", upload.single("image"), async (req, res) => {
       type: "exponential",
       delay: 2000
     },
-    removeOnComplete: true,
+    removeOnComplete: false,
     removeOnFail: false
   }
 );
@@ -101,12 +105,12 @@ app.get("/job/:id", async (req, res) => {
     const state = await job.getState();
     const progress = job.progress;
 
-    res.json({
-      jobId,
-      state,
-      progress,
-      result: job.returnvalue || null
-    });
+      res.json({
+    jobId: req.params.id,
+    state,
+    progress,
+    result: job.returnvalue || null    // this will now be { output, url }
+  });
 
   } catch (error) {
     res.status(500).json({
