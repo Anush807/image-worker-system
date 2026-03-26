@@ -2,14 +2,7 @@ const { Worker } = require("bullmq");
 const sharp = require("sharp");
 const path = require("path");
 const fs = require("fs");
-require("dotenv").config();
-
-const connection = {
-  host: process.env.REDIS_HOST || "127.0.0.1",
-  port: parseInt(process.env.REDIS_PORT) || 6379,
-  password: process.env.REDIS_PASSWORD,
-  tls: {},
-};
+const redisConnection = require("../config/redisConnection");
 
 const processedDir = path.join(__dirname, "../processed");
 
@@ -52,7 +45,7 @@ const worker = new Worker(
     };
   },
   {
-    connection,
+    connection: redisConnection,
     concurrency: 5,
   }
 );

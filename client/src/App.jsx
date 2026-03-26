@@ -1,6 +1,6 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 
-const API = "http://localhost:3000";
+const API = import.meta.env.VITE_API_URL || "http://localhost:3000";
 
 // ── Shadcn-style design tokens ──────────────────────────────────────────────
 const theme = {
@@ -136,7 +136,7 @@ function UploadZone({ onAdd }) {
 }
 
 // ── Job Row ───────────────────────────────────────────────────────────────────
-function JobRow({ job, onRetry, onRemove }) {
+function JobRow({ job, onRetry, onRemove, onDownload }) {
   const progressColor =
     job.state === "completed" ? theme.green :
     job.state === "failed"    ? theme.red   : theme.accent;
@@ -155,7 +155,22 @@ function JobRow({ job, onRetry, onRemove }) {
     >
       {/* Top row */}
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <FileIcon type={job.type} />
+        {job.previewUrl ? (
+          <img
+            src={job.previewUrl}
+            alt={job.name}
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 8,
+              objectFit: "cover",
+              border: `1px solid ${theme.border}`,
+              flexShrink: 0,
+            }}
+          />
+        ) : (
+          <FileIcon type={job.type} />
+        )}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{
             color: theme.text, fontSize: 13, fontWeight: 500,
@@ -221,16 +236,17 @@ function JobRow({ job, onRetry, onRemove }) {
               {job.result.url}
             </code>
           </div>
-          <a
-            href={`${API}${job.result.url}`}
-            download={`processed-${job.name}`}
-            onClick={(e) => e.stopPropagation()}
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onDownload(job);
+            }}
             style={{
               display: "inline-flex", alignItems: "center", gap: 5,
               padding: "5px 12px", borderRadius: 6, flexShrink: 0,
               background: theme.green, color: "#000",
               fontSize: 11, fontWeight: 700, textDecoration: "none",
-              letterSpacing: "0.02em",
+              letterSpacing: "0.02em", border: "none", cursor: "pointer",
               transition: "opacity 0.15s",
             }}
             onMouseEnter={(e) => e.currentTarget.style.opacity = "0.85"}
@@ -238,7 +254,7 @@ function JobRow({ job, onRetry, onRemove }) {
           >
             <DownloadIcon size={11} />
             Download
-          </a>
+          </button>
         </div>
       )}
     </div>
@@ -257,7 +273,7 @@ function StatsBar({ jobs }) {
   ];
   return (
     <div style={{
-      display: "grid", gridTemplateColumns: "repeat(5, 1fr)",
+      display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
       gap: 1, background: theme.border, borderRadius: 10, overflow: "hidden",
       border: `1px solid ${theme.border}`
     }}>
@@ -279,6 +295,7 @@ function StatsBar({ jobs }) {
 export default function App() {
   const [jobs, setJobs] = useState([]);
   const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
   const [concurrency] = useState(5);
   const pollersRef = useRef({});
   const fileMapRef = useRef({});
@@ -345,34 +362,93 @@ export default function App() {
 
   // ── Called by UploadZone ──────────────────────────────────────────────────
   const addJobs = useCallback((jobMeta, file) => {
-    fileMapRef.current[jobMeta.id] = file;
-    setJobs((prev) => [...prev, jobMeta]);
+    const previewUrl = URL.createObjectURL(file);
+    fileMapRef.current[jobMeta.id] = { file, previewUrl };
+    setJobs((prev) => [...prev, { ...jobMeta, previewUrl }]);
     uploadFile(jobMeta.id, file);
   }, [uploadFile]);
 
   // ── Retry: re-upload the original file ───────────────────────────────────
   const retryJob = useCallback((id) => {
-    const file = fileMapRef.current[id];
-    if (!file) return;
+    const item = fileMapRef.current[id];
+    if (!item?.file) return;
     updateJob(id, { state: "waiting", progress: 0, error: null, attempts: 0, result: null, jobId: null });
-    uploadFile(id, file);
+    uploadFile(id, item.file);
   }, [updateJob, uploadFile]);
 
   // ── Remove job and stop its poller ────────────────────────────────────────
   const removeJob = (id) => {
     if (pollersRef.current[id]) { clearInterval(pollersRef.current[id]); delete pollersRef.current[id]; }
+    if (fileMapRef.current[id]?.previewUrl) {
+      URL.revokeObjectURL(fileMapRef.current[id].previewUrl);
+    }
     delete fileMapRef.current[id];
     setJobs((prev) => prev.filter((j) => j.id !== id));
+  };
+
+  const retryFailed = () => {
+    jobs.filter((j) => j.state === "failed").forEach((j) => retryJob(j.id));
+  };
+
+  const clearCompleted = () => {
+    const done = jobs.filter((j) => j.state === "completed");
+    done.forEach((j) => {
+      if (pollersRef.current[j.id]) {
+        clearInterval(pollersRef.current[j.id]);
+        delete pollersRef.current[j.id];
+      }
+      if (fileMapRef.current[j.id]?.previewUrl) {
+        URL.revokeObjectURL(fileMapRef.current[j.id].previewUrl);
+      }
+      delete fileMapRef.current[j.id];
+    });
+    setJobs((prev) => prev.filter((j) => j.state !== "completed"));
   };
 
   const clearAll = () => {
     Object.values(pollersRef.current).forEach(clearInterval);
     pollersRef.current = {};
+    Object.values(fileMapRef.current).forEach((item) => {
+      if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
     fileMapRef.current = {};
     setJobs([]);
   };
 
-  const filtered = filter === "all" ? jobs : jobs.filter((j) => j.state === filter);
+  const downloadProcessed = async (job) => {
+    if (!job?.result?.url) return;
+    try {
+      const response = await fetch(`${API}${job.result.url}`);
+      if (!response.ok) throw new Error("Failed to download file");
+
+      const blob = await response.blob();
+      const extFromType = blob.type.split("/")[1] || "jpg";
+      const extFromName = job.name.split(".").pop();
+      const extension = extFromName || extFromType;
+
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `processed-${job.name.replace(/\.[^/.]+$/, "")}.${extension}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(blobUrl);
+    } catch (error) {
+      updateJob(job.id, { error: error.message || "Download failed" });
+    }
+  };
+
+  useEffect(() => () => {
+    Object.values(pollersRef.current).forEach(clearInterval);
+    Object.values(fileMapRef.current).forEach((item) => {
+      if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
+  }, []);
+
+  const filtered = (filter === "all" ? jobs : jobs.filter((j) => j.state === filter)).filter((j) =>
+    j.name.toLowerCase().includes(search.toLowerCase())
+  );
   const filters  = ["all", "waiting", "active", "completed", "failed"];
 
   return (
@@ -443,6 +519,42 @@ export default function App() {
                 </button>
               ))}
             </div>
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search files..."
+              style={{
+                marginLeft: 8,
+                minWidth: 170,
+                padding: "6px 10px",
+                borderRadius: 6,
+                border: `1px solid ${theme.border}`,
+                background: theme.surface,
+                color: theme.text,
+                fontSize: 12,
+                outline: "none",
+              }}
+            />
+            <button
+              onClick={retryFailed}
+              style={{
+                padding: "4px 12px", borderRadius: 6,
+                border: `1px solid ${theme.border}`, background: "transparent",
+                color: theme.muted, fontSize: 12, cursor: "pointer", transition: "all 0.15s",
+              }}
+            >
+              Retry failed
+            </button>
+            <button
+              onClick={clearCompleted}
+              style={{
+                padding: "4px 12px", borderRadius: 6,
+                border: `1px solid ${theme.border}`, background: "transparent",
+                color: theme.muted, fontSize: 12, cursor: "pointer", transition: "all 0.15s",
+              }}
+            >
+              Clear completed
+            </button>
             <button
               onClick={clearAll}
               style={{
@@ -462,7 +574,13 @@ export default function App() {
         {filtered.length > 0 ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {filtered.map((job) => (
-              <JobRow key={job.id} job={job} onRetry={retryJob} onRemove={removeJob} />
+              <JobRow
+                key={job.id}
+                job={job}
+                onRetry={retryJob}
+                onRemove={removeJob}
+                onDownload={downloadProcessed}
+              />
             ))}
           </div>
         ) : jobs.length > 0 ? (

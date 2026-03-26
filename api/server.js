@@ -41,8 +41,8 @@ createBullBoard({
 });
 
 // Serve processed images as static files
-app.use("/processed", express.static(path.join(__dirname, "../processed")));
 app.use(cors({ origin: "http://localhost:5173" }))
+app.use("/processed", express.static(path.join(__dirname, "../processed")));
 
 app.use("/admin/queues", serverAdapter.getRouter());
 
